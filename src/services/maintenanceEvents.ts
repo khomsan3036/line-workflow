@@ -4,11 +4,12 @@ import { closeAbandonedConnection, describeAmqpError, warnIfLocalhostBrokerInCon
 import { query, queryOne } from '../db'
 import { MAX_ALERT_IMAGES, normalizeAlert, type AlertImage, type AlertSeverity, type GroupAlert } from './maintenanceFlex'
 import { buildExpiryDigestCard, expiryDigestToText, parseExpiryDigest } from './documentExpiryFlex'
-import { pushAlertToGroups } from './maintenanceLocalTools'
+import { pushAlertToGroups, pushAlertToUser } from './maintenanceLocalTools'
 import { resolvePersonName } from './hrDirectory'
 import { buildFuelRequestCard, fuelRequestCardToText, type FuelUsageSummary } from './fuelRequestFlex'
 import { buildPmDigestCard, parsePmDigest, pmDigestToText } from './pmScheduleFlex'
 import { buildFuelDigestCard, fuelDigestToText, parseFuelDigest } from './fuelDigestFlex'
+import { buildTeamSummaryCard, parseTeamSummary, teamSummaryToText } from './teamSummaryFlex'
 
 // ---------------------------------------------------------------------------
 // Consumer ของ RabbitMQ: รับ event จากระบบซ่อมบำรุง (exchange "maintenance") แล้วแจ้งเข้าไลน์กลุ่มของทีม
@@ -577,6 +578,22 @@ function fromNotificationPayload(e: Json): GroupAlert {
     return { ...base, custom: buildFuelDigestCard(fuelDigest), customText: fuelDigestToText(fuelDigest) }
   }
 
+  // สรุปทีมซ่อมบำรุง (repair-service ส่งตามเวลาที่ตั้งในหน้าเว็บ ค่าเริ่มต้น 08:00) มีการ์ดของตัวเองเช่นกัน
+  const team = parseTeamSummary(e, config.maintenance.webUrl)
+  if (team) {
+    const base = normalizeAlert(
+      {
+        title: str(e.title) || 'สรุปทีมซ่อมบำรุง',
+        message: str(e.message) || '-',
+        severity,
+        items: Array.isArray(e.items) ? e.items : [],
+        reference: undefined
+      },
+      str(e.requestedBy) || 'ระบบทีมซ่อมบำรุง'
+    )
+    return { ...base, custom: buildTeamSummaryCard(team), customText: teamSummaryToText(team) }
+  }
+
   return normalizeAlert(
     {
       title: str(e.title) || 'แจ้งเตือนจากระบบซ่อมบำรุง',
@@ -696,6 +713,19 @@ async function handleMessage(msg: ConsumeMessage): Promise<void> {
   // payload จาก MCP ระบุ groupId ได้ (AlertNotifications:GroupId) ถ้าตรงกับกลุ่มที่บอทอยู่ให้ส่งเฉพาะกลุ่มนั้น
   // ไม่ระบุ/ไม่ตรง -> กลุ่มของทีมซ่อมบำรุงเท่านั้น (MT_ALERT_GROUP_IDS หรือชื่อกลุ่มมีคำว่า MT) ไม่ใช่ทุกกลุ่มที่บอทอยู่
   const groupHint = str(payload.groupId) || null
+
+  // ปลายทางเป็น LINE user id (U…): ส่งตรงถึงคนนั้นคนเดียว (เช่นการ์ดทดสอบจากหน้าตั้งค่า)
+  // ห้ามถอยไปส่งเข้ากลุ่มทีมซ่อมบำรุงเด็ดขาด ไม่งั้นการ์ดที่ตั้งใจส่งหาคนเดียวจะหลุดเข้ากลุ่ม
+  if (groupHint && /^U[0-9a-f]{32}$/i.test(groupHint)) {
+    const sent = await pushAlertToUser(alert, `mt-events:${key}`, groupHint)
+    if (sent.status === 'sent' || sent.status === 'mock') stats.alerted++
+    else stats.failed++
+    console.log(
+      `[MT-events] ${key} -> "${alert.title}" ส่งถึงผู้ใช้ ${groupHint.slice(0, 8)}…: ${sent.status}${sent.error ? ` (${sent.error})` : ''}`
+    )
+    return
+  }
+
   let result = await pushAlertToGroups(alert, `mt-events:${key}`, groupHint)
   if (result.targets === 0 && groupHint) {
     console.warn(`[MT-events] ${key}: ไม่พบกลุ่ม ${groupHint} ที่บอทอยู่ ส่งเข้ากลุ่มทีมซ่อมบำรุงแทน`)
