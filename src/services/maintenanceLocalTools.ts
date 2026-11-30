@@ -136,6 +136,27 @@ export async function pushAlertToGroups(
   return { targets: targets.length, sent, availableGroups }
 }
 
+/**
+ * ส่งการ์ดแจ้งเตือนถึงผู้ใช้คนเดียวด้วย LINE user id (U…) ผ่าน OA ของทีมซ่อมบำรุง
+ * ใช้กับปลายทางที่หน้าตั้งค่าระบุเป็นรายคน เช่นการ์ดทดสอบ (ผู้ใช้ต้องเป็นเพื่อนกับ OA ก่อน ไม่งั้น LINE ปฏิเสธ)
+ */
+export async function pushAlertToUser(
+  alert: GroupAlert,
+  sentBy: string,
+  userId: string
+): Promise<{ status: string; error?: string }> {
+  const result = await sendAndLog({
+    targetType: 'user',
+    targetId: userId,
+    kind: 'flex',
+    altText: alertToText(alert).slice(0, 400),
+    contents: buildAlertCard(alert),
+    sentBy,
+    channel: config.maintenance.channel
+  })
+  return { status: result.status, error: result.error }
+}
+
 export async function callLocalTool(
   name: string,
   args: Record<string, unknown>,
